@@ -361,6 +361,22 @@ class ToolsImageEntropyLivePreviewScreen(BaseScreen):
     # Set how many distinct, non-blank preview frames must be collected into the preview
     # pool before the final image can be taken.
     PREVIEW_POOL_SIZE = 50
+    MIN_DISTINCT_LUMINANCE_LEVELS = 8
+    MIN_NON_DOMINANT_PIXEL_RATIO = 0.01
+
+    @classmethod
+    def is_healthy_entropy_frame(cls, frame):
+        """Reject flat or nearly flat frames; this is not an entropy estimate."""
+        if frame is None or frame.width <= 0 or frame.height <= 0:
+            return False
+        histogram = frame.convert("L").histogram()
+        distinct_levels = sum(count > 0 for count in histogram)
+        total_pixels = frame.width * frame.height
+        non_dominant_pixels = total_pixels - max(histogram, default=total_pixels)
+        return (
+            distinct_levels >= cls.MIN_DISTINCT_LUMINANCE_LEVELS
+            and non_dominant_pixels >= total_pixels * cls.MIN_NON_DOMINANT_PIXEL_RATIO
+        )
 
     def __post_init__(self):
         super().__post_init__()
@@ -442,12 +458,7 @@ class ToolsImageEntropyLivePreviewScreen(BaseScreen):
             # highest value found in each color channel; if the lowest equals the highest
             # in every channel, every pixel in the frame is identical and the frame is
             # rejected.
-            frame_has_variation = False
-            for lowest_value, highest_value in frame.getextrema():
-                if lowest_value != highest_value:
-                    frame_has_variation = True
-
-            if frame_has_variation:
+            if self.is_healthy_entropy_frame(frame):
                 # Rule 2: the frame must be one we have never counted before
                 frame_hash = hashlib.sha256(frame.tobytes()).digest()
                 if frame_hash not in preview_frame_hashes:

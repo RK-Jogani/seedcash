@@ -32,6 +32,7 @@ class Script:
     OP_CHECKSIG = 0xAC
     OP_DUP = 0x76
     OP_HASH160 = 0xA9
+    OP_HASH256 = 0xAA
     OP_EQUAL = 0x87
     OP_EQUALVERIFY = 0x88
     OP_SHA256 = 0xA8

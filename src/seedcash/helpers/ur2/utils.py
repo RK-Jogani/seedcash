@@ -28,6 +28,8 @@ def string_to_bytes(s):
     return bytes(s, 'utf8')
 
 def is_ur_type(ch):
+    if not ch:
+        return False
     if 'a' <= ch and ch <= 'z':
          return True
     if '0' <= ch and ch <= '9':

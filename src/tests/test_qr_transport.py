@@ -136,6 +136,12 @@ class TestUrSecurityRegressions:
             URDecoder.parse_sequence_component(f'1-{MAX_SEQ_LEN + 1}')
 
     @staticmethod
+    def test_empty_ur_type_is_rejected():
+        from seedcash.helpers.ur2.ur_decoder import InvalidType
+        with pytest.raises(InvalidType):
+            URDecoder.parse('ur:/payload')
+
+    @staticmethod
     def test_single_part_is_rejected_while_fountain_in_progress():
         message = b'x' * 200
         fountain = FountainEncoder(message, max_fragment_len=12)

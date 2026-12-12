@@ -189,6 +189,7 @@ class BaseScreen(BaseComponent):
         return threads
 
     def display(self) -> Any:
+        self._screen_entry_token = self.hw_inputs.begin_screen_entry()
         try:
             with self.renderer.lock:
                 self._render()
@@ -203,15 +204,19 @@ class BaseScreen(BaseComponent):
             repr(e)
             raise e
         finally:
-            for t in self.get_threads():
-                t.stop()
+            try:
+                for t in self.get_threads():
+                    t.stop()
 
-            for t in self.get_threads():
-                # Wait for each thread to stop; equivalent to `join()` but gracefully
-                # handles threads that were never run (necessary for screenshot generator
-                # compatibility, perhaps other edge cases).
-                while t.is_alive():
-                    time.sleep(0.01)
+                for t in self.get_threads():
+                    # Wait for each thread to stop; equivalent to `join()` but gracefully
+                    # handles threads that were never run (necessary for screenshot generator
+                    # compatibility, perhaps other edge cases).
+                    while t.is_alive():
+                        time.sleep(0.01)
+            finally:
+                self.hw_inputs.end_screen_entry(self._screen_entry_token)
+                self._screen_entry_token = None
 
     def clear_screen(self):
         # Clear the whole canvas
@@ -397,6 +402,7 @@ class ScreensaverScreen(LogoScreen):
 
 @dataclass
 class BaseTopNavScreen(BaseScreen):
+    sensitive_input: bool = False
     top_nav_icon_name: str = None
     top_nav_icon_color: str = None
     title: str = ""
@@ -429,7 +435,11 @@ class BaseTopNavScreen(BaseScreen):
                 time.sleep(0.1)
                 continue
 
-            user_input = self.hw_inputs.wait_for(HardwareButtonsConstants.ALL_KEYS)
+            user_input = self.hw_inputs.wait_for(
+                HardwareButtonsConstants.ALL_KEYS,
+                fresh_press=self.sensitive_input,
+                fresh_press_token=self._screen_entry_token if self.sensitive_input else None,
+            )
 
             with self.renderer.lock:
                 if not self.top_nav.is_selected and user_input in [
@@ -479,6 +489,7 @@ class ButtonOption:
 
 @dataclass
 class ButtonListScreen(BaseScreen):
+    sensitive_input: bool = False
     # Class attributes with default values
     button_data: list[ButtonOption] = None  # List of button options to display
     selected_button: int = 0  # Currently selected button index
@@ -742,7 +753,10 @@ class ButtonListScreen(BaseScreen):
                     HardwareButtonsConstants.KEY_LEFT,
                     HardwareButtonsConstants.KEY_RIGHT,
                 ]
-                + HardwareButtonsConstants.KEYS__ANYCLICK
+                + HardwareButtonsConstants.KEYS__ANYCLICK,
+                repeat=not self.sensitive_input,
+                fresh_press=self.sensitive_input,
+                fresh_press_token=self._screen_entry_token if self.sensitive_input else None,
             )
 
             with self.renderer.lock:  # Prevent rendering conflicts
@@ -837,7 +851,10 @@ class SeedCashButtonListWithNav(BaseTopNavScreen, ButtonListScreen):
                     HardwareButtonsConstants.KEY_LEFT,
                     HardwareButtonsConstants.KEY_RIGHT,
                 ]
-                + HardwareButtonsConstants.KEYS__ANYCLICK
+                + HardwareButtonsConstants.KEYS__ANYCLICK,
+                repeat=not self.sensitive_input,
+                fresh_press=self.sensitive_input,
+                fresh_press_token=self._screen_entry_token if self.sensitive_input else None,
             )
 
             with self.renderer.lock:

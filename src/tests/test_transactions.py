@@ -7,6 +7,7 @@ from seedcash.models.psbt_parser import ScriptType
 from seedcash.models.psbt_parser import parse_transaction
 from seedcash.models.psbt_parser import ParseTransactionResult
 from seedcash.models.psbt_parser import Token
+from seedcash.models.psbt_parser import Category
 from seedcash.models.psbt_parser import TxInput
 from seedcash.models.psbt_parser import TxOutput
 from seedcash.models.psbt_parser import PSBTParser, resolve_spent_output
@@ -32,6 +33,7 @@ from seedcash.models.psbt_parser import read_varint
 from seedcash.models.psbt_signer import parse_bip32_derivation_value
 from seedcash.models.psbt_signer import serialize_varint
 from seedcash.models.psbt_parser import parse_keypairs
+from seedcash.models.tx_constants import CashToken
 import json
 
 def audit_integration__varint(n: int) -> bytes:
@@ -48,14 +50,19 @@ def audit_integration__p2pkh_script(h160: bytes=None) -> bytes:
 def audit_integration__op_return_script(payload: bytes=b'test') -> bytes:
     return b'j' + bytes([len(payload)]) + payload
 
-def audit_integration_build_tx(outputs: list[tuple[int, bytes]]) -> bytes:
+def audit_integration_build_tx(outputs: list[tuple[int, bytes]], *, input_count: int = 1) -> bytes:
     """
     Minimal legacy BCH tx:
-      version(4) | vin_count=0 | vout_count | outs... | locktime(4)
-    Enough for parse_transaction output classification.
+      version(4) | inputs | vout_count | outs... | locktime(4)
+    Uses one synthetic input by default for valid transaction parsing.
     """
     body = b'\x01\x00\x00\x00'
-    body += audit_integration__varint(0)
+    body += audit_integration__varint(input_count)
+    for index in range(input_count):
+        body += bytes([index + 1]) * 32
+        body += b'\x00\x00\x00\x00'  # previous output index
+        body += b'\x00'  # empty scriptSig
+        body += b'\xff\xff\xff\xff'  # sequence
     body += audit_integration__varint(len(outputs))
     for (value_sats, script) in outputs:
         body += value_sats.to_bytes(8, 'little')
@@ -64,6 +71,70 @@ def audit_integration_build_tx(outputs: list[tuple[int, bytes]]) -> bytes:
     return body
 
 class TestAuditIntegration:
+
+    class TestTransactionInputOutputCounts:
+
+        def test_transaction_with_no_inputs_is_rejected(self):
+            tx = audit_integration_build_tx(
+                [(1000, audit_integration__p2pkh_script())], input_count=0,
+            )
+            with pytest.raises(ValueError, match='at least one input'):
+                parse_transaction(tx)
+
+        def test_transaction_with_no_outputs_is_rejected(self):
+            tx = audit_integration_build_tx([])
+            with pytest.raises(ValueError, match='at least one output'):
+                parse_transaction(tx)
+
+        def test_duplicate_input_outpoint_is_rejected(self):
+            tx = bytearray(audit_integration_build_tx(
+                [(1000, audit_integration__p2pkh_script())], input_count=2,
+            ))
+            first_input_offset = 5  # 4-byte version plus 1-byte input count
+            input_size = 32 + 4 + 1 + 4
+            second_input_offset = first_input_offset + input_size
+            tx[second_input_offset:second_input_offset + 36] = tx[
+                first_input_offset:first_input_offset + 36
+            ]
+
+            with pytest.raises(ValueError, match='duplicate input outpoint'):
+                parse_transaction(bytes(tx))
+
+    class TestCashTokenGenesisSupply:
+
+        @staticmethod
+        def parser_with_genesis_outputs(amounts):
+            category = Category(category_id='11' * 32, is_genesis=True, is_ft=True)
+            category.outputs = [
+                TxOutput(
+                    value_satoshis=1000,
+                    token=Token(
+                        prefix=b'', script_pubkey=b'', category_id=category.category_id,
+                        ft_amount=amount,
+                    ),
+                )
+                for amount in amounts
+            ]
+            parser = PSBTParser.__new__(PSBTParser)
+            parser.token_review = SimpleNamespace(ft_categories=[category], nft_categories=[])
+            return parser
+
+        def test_genesis_supply_above_bch_money_limit_is_allowed(self):
+            supply = 2_100_000_000_000_001
+            parser = self.parser_with_genesis_outputs([supply])
+
+            parser.validate_token_tx()
+
+        def test_genesis_supply_at_cash_token_limit_is_allowed(self):
+            parser = self.parser_with_genesis_outputs([CashToken.MAX_FT_AMOUNT])
+
+            parser.validate_token_tx()
+
+        def test_genesis_supply_above_cash_token_limit_is_rejected(self):
+            parser = self.parser_with_genesis_outputs([CashToken.MAX_FT_AMOUNT, 1])
+
+            with pytest.raises(ValueError, match='too many fungible tokens'):
+                parser.validate_token_tx()
 
     class TestSC02OpReturnFirst:
 
@@ -243,6 +314,19 @@ class TestAuditSc01Sc05:
             (stype, addr) = classify_script(script)
             assert stype == ScriptType.OP_RETURN
             assert addr is None
+
+        def test_op_return_with_cashtoken_prefix_is_rejected(self):
+            category = bytes.fromhex('11' * 32)
+            tokenized_op_return = b'\xef' + category + b'\x10\x01' + b'j\x00'
+            tx = audit_integration_build_tx([(0, tokenized_op_return)])
+            parsed_tx = parse_transaction(tx)
+            assert parsed_tx.outputs[0].script_type == ScriptType.OP_RETURN
+            assert parsed_tx.outputs[0].token is not None
+
+            parser = PSBTParser.__new__(PSBTParser)
+            parser.tx = parsed_tx
+            with pytest.raises(ValueError, match='CashTokens on OP_RETURN'):
+                parser.validate_op_return_outputs()
 
     class TestSC02Pairing:
 
@@ -579,8 +663,23 @@ class TestPsbtParserBoundaries:
             parse_keypairs(encoded, 0)
 
     @staticmethod
+    def test_repeated_key_type_with_distinct_key_data_is_allowed():
+        first_key = b'\x02' + b'\x11' * 33
+        second_key = b'\x02' + b'\x22' * 33
+        encoded = (
+            bytes([len(first_key)]) + first_key + b'\x01a'
+            + bytes([len(second_key)]) + second_key + b'\x01b'
+            + b'\x00'
+        )
+
+        pairs, end = parse_keypairs(encoded, 0)
+
+        assert pairs == [(first_key, b'a'), (second_key, b'b')]
+        assert end == len(encoded)
+
+    @staticmethod
     def test_trailing_transaction_bytes_are_rejected():
-        transaction = b'\x01\x00\x00\x00' + b'\x00' + b'\x00' + b'\x00\x00\x00\x00' + b'\x00'
+        transaction = audit_integration_build_tx([(1000, audit_integration__p2pkh_script())])
         with pytest.raises(ValueError, match='trailing'):
             parse_transaction(transaction + b'\x00')
 
@@ -656,6 +755,42 @@ class TestSc07Cashaddr:
             assert stype == ScriptType.P2PKH
             assert addr.split(':')[1].startswith('q')
 
+        @pytest.mark.parametrize('tokenized', [False, True])
+        def test_classify_p2sh32_requires_hash256(self, tokenized):
+            digest = bytes(range(32))
+            p2sh32 = b'\xaa\x20' + digest + b'\x87'
+            lookalike = b'\xa8\x20' + digest + b'\x87'
+
+            (stype, addr) = classify_script(p2sh32, is_token_tx=tokenized)
+            assert stype == ScriptType.P2SH32
+            assert addr is not None
+            assert addr.split(':')[1].startswith('r' if tokenized else 'p')
+
+            (stype, addr) = classify_script(lookalike, is_token_tx=tokenized)
+            assert stype == ScriptType.UNKNOWN
+            assert addr is None
+
+        def test_classify_token_prefixed_p2sh32_and_reject_token_lookalike(self):
+            category = bytes(range(32))
+            bitfield = b'\x10'  # fungible amount follows
+            amount = b'\x01'
+            digest = bytes(reversed(range(32)))
+            p2sh32 = b'\xaa\x20' + digest + b'\x87'
+            lookalike = b'\xa8\x20' + digest + b'\x87'
+
+            valid_token = parse_token_script(b'\xef' + category + bitfield + amount + p2sh32)
+            invalid_token = parse_token_script(b'\xef' + category + bitfield + amount + lookalike)
+            assert valid_token is not None
+            assert invalid_token is not None  # prefix valid; locking script classification is separate
+
+            (stype, addr) = classify_script(valid_token.script_pubkey, is_token_tx=True)
+            assert stype == ScriptType.P2SH32
+            assert addr is not None and addr.split(':')[1].startswith('r')
+
+            (stype, addr) = classify_script(invalid_token.script_pubkey, is_token_tx=True)
+            assert stype == ScriptType.UNKNOWN
+            assert addr is None
+
 
 # PSBT global-version encoding is a parser contract, independent of QR transport.
 def psbt_version_with_field(value):
@@ -672,6 +807,8 @@ def bch_p2pk_signing_psbt(public_key, paytaca_separator=False):
         bytes(32) + (0xffffffff).to_bytes(4, 'little')
         + b'\x01\x00' + (0xffffffff).to_bytes(4, 'little')
     )
+
+
     parent_script = bytes([len(public_key)]) + public_key + b'\xac'
     parent_tx = (
         b'\x02\x00\x00\x00' + b'\x01' + parent_input + b'\x01'
@@ -706,6 +843,15 @@ def bch_p2pk_signing_psbt(public_key, paytaca_separator=False):
     )
 
 
+def bch_psbt_with_input_pairs(raw_psbt, input_pairs):
+    parsed = parse_psbt(raw_psbt)
+    return (
+        raw_psbt[:parsed['input_starts']]
+        + _serialize_keypairs(input_pairs) + b'\x00'
+        + raw_psbt[parsed['input_ends']:]
+    )
+
+
 class TestPsbtVersionEncoding:
     @staticmethod
     @pytest.mark.parametrize('version', [b'', b'\x91', b'\x91\x00', b'\x91\x00\x00', b'\x91\x00\x00\x00\x00', b'\x00\x00\x00\x91', 2 .to_bytes(4, 'little'), 146 .to_bytes(4, 'little')])
@@ -717,6 +863,48 @@ class TestPsbtVersionEncoding:
     def test_version145_is_exact_uint32_little_endian():
         parsed = parse_psbt(psbt_version_with_field(b'\x91\x00\x00\x00'))
         assert parsed['psbt_version'] == 145
+
+
+class TestSignerInputEligibility:
+
+    @staticmethod
+    def signer_for(psbt, private_key, public_key, monkeypatch):
+        parser = PSBTParser(psbt)
+        signer = BitcoinCashSigner.__new__(BitcoinCashSigner)
+        signer.parser = parser
+        signer.private_key = private_key
+        signer.chain_code = bytes(32)
+        signer._key_cache = {}
+        monkeypatch.setattr(signer, 'find_derivation_path', lambda pairs: [0])
+        monkeypatch.setattr(signer, '_derive_path', lambda path: (private_key, public_key))
+        return signer
+
+    def test_already_signed_input_does_not_claim_new_signature_added(self, monkeypatch):
+        private_key = (1).to_bytes(32, 'big')
+        public_key = Bip44.private_to_public(private_key)
+        raw = bch_p2pk_signing_psbt(public_key)
+        parsed = parse_psbt(raw)
+        input_pairs = parsed['inputs'][0] + [(b'\x02' + public_key, b'\x01' * 65)]
+        psbt = bch_psbt_with_input_pairs(raw, input_pairs)
+        signer = self.signer_for(psbt, private_key, public_key, monkeypatch)
+
+        with pytest.raises(BCHSignerExpectation, match='any inputs that can be signed'):
+            signer.signed_psbt()
+        assert signer.private_key is None
+
+    def test_input_without_wallet_derivation_is_not_signed(self, monkeypatch):
+        private_key = (1).to_bytes(32, 'big')
+        public_key = Bip44.private_to_public(private_key)
+        raw = bch_p2pk_signing_psbt(public_key)
+        parsed = parse_psbt(raw)
+        input_pairs = [pair for pair in parsed['inputs'][0] if pair[0][0] != 0x06]
+        psbt = bch_psbt_with_input_pairs(raw, input_pairs)
+        signer = self.signer_for(psbt, private_key, public_key, monkeypatch)
+        monkeypatch.setattr(signer, 'find_derivation_path', lambda pairs: None)
+
+        with pytest.raises(BCHSignerExpectation, match='any inputs that can be signed'):
+            signer.signed_psbt()
+        assert signer.private_key is None
 
 class TestPsbtLoadingWorkflow:
     @staticmethod

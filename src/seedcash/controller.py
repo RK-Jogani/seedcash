@@ -179,6 +179,7 @@ class Controller(Singleton):
         self.storage.discard_wallet()
         self.clear_back_stack()
         self.discard_psbt()
+        self.clear_image_entropy_state()
         if self.screensaver is not None:
             self.screensaver.last_screen = None
         import gc
@@ -186,30 +187,41 @@ class Controller(Singleton):
 
     def build_mnemonic_images_entropy(self):
         try:
-            serial_num = b''
-            with open("/proc/cpuinfo", "r") as f:
-                for line in f:
-                    if "Serial" in line:
-                        serial_num = line.split(":")[-1].strip().encode('utf-8')
-                        break
-            serial_hash = hashlib.sha256(serial_num)
-            hash_bytes = serial_hash.digest()
-        except Exception as e:
-            logger.info(repr(e), exc_info=True)
-            hash_bytes = b'0'
+            try:
+                serial_num = b''
+                with open("/proc/cpuinfo", "r") as f:
+                    for line in f:
+                        if "Serial" in line:
+                            serial_num = line.split(":")[-1].strip().encode('utf-8')
+                            break
+                hash_bytes = hashlib.sha256(serial_num).digest()
+            except Exception as e:
+                logger.info(repr(e), exc_info=True)
+                hash_bytes = hashlib.sha256(b'').digest()
 
-        # Build in modest entropy via millis since power on
-        millis_hash = hashlib.sha256(hash_bytes + str(time.time()).encode('utf-8'))
-        hash_bytes = millis_hash.digest()
+            hash_bytes = hashlib.sha256(
+                hash_bytes + str(time.time()).encode('utf-8')
+            ).digest()
+            for frame in self.image_entropy_preview_frames or []:
+                hash_bytes = hashlib.sha256(hash_bytes + frame.tobytes()).digest()
 
-        # Build in better entropy by chaining the preview frames
-        for frame in self.image_entropy_preview_frames:
-            img_hash = hashlib.sha256(hash_bytes + frame.tobytes())
-            hash_bytes = img_hash.digest()
+            final_hash = hashlib.sha256(
+                hash_bytes + self.image_entropy_final_image.tobytes()
+            ).digest()
+            self.storage.set_mnemonic(Bip39.mnemonic_from_bytes(final_hash[:16]))
+        finally:
+            self.clear_image_entropy_state()
 
-        # Finally build in our headline entropy via the new full-res image
-        final_hash = hashlib.sha256(hash_bytes + self.image_entropy_final_image.tobytes()).digest()
-        self.storage.set_mnemonic(Bip39.mnemonic_from_bytes(final_hash[:16]))
+    def clear_image_entropy_state(self):
+        """Overwrite retained camera images and clear their controller references."""
+        images = list(self.image_entropy_preview_frames or [])
+        if self.image_entropy_final_image is not None:
+            images.append(self.image_entropy_final_image)
+        for image in images:
+            try:
+                image.paste(0, (0, 0, image.width, image.height))
+            except Exception:
+                pass
         self.image_entropy_preview_frames = None
         self.image_entropy_final_image = None
 
@@ -427,31 +439,5 @@ class Controller(Singleton):
         """
         from seedcash.views.view import UnhandledExceptionView
 
-        last_line = traceback.format_exc().splitlines()[-1]
-        exception_type = last_line.split(":")[0].split(".")[-1]
-
-        # Extract the error message, if there is one
-        if ":" in last_line:
-            exception_msg = last_line.split(":")[1]
-        else:
-            exception_msg = ""
-
-        # Scan for the last debugging line that includes a line number reference
-        line_info = None
-        for i in range(len(traceback.format_exc().splitlines()) - 1, 0, -1):
-            traceback_line = traceback.format_exc().splitlines()[i]
-            if ", line " in traceback_line:
-                line_info = (
-                    traceback_line.split("/")[-1].replace('"', "").replace("line ", "")
-                )
-                break
-
-        error = [
-            exception_type,
-            line_info,
-            exception_msg,
-        ]
-        
-        return Destination(
-            UnhandledExceptionView, view_args={"error": error}, clear_history=True
-        )
+        self.clear_image_entropy_state()
+        return Destination(UnhandledExceptionView, clear_history=True)

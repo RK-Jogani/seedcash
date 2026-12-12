@@ -245,7 +245,11 @@ def test_signing_routes_and_error_warning(ui, failure):
     destination = views.PSBTConfirmationView().run()
     assert destination.View_cls is (views.PSBTSigningErrorView if failure else views.PSBTSignedQRDisplayView)
     if failure:
+        discarded = []
+        ui.controller.discard_psbt = lambda: discarded.append(True)
         assert views.PSBTSigningErrorView().run().View_cls is views.WalletOptionsView
+        assert discarded == [True]
+        assert ui.controller.psbt_seed is None
         assert ui.calls[-1][1]['status_headline'] == 'Signing Failed'
         assert 'private error' not in ui.calls[-1][1]['text']
     else:

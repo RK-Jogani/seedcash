@@ -115,6 +115,7 @@ class SeedAddPassphraseExitDialogView(View):
 
         selected_menu_num = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title="Discard passphrase?",
             status_headline=None,
             text="Your current passphrase entry will be erased",
@@ -244,6 +245,7 @@ class ViewSeedView(View):
         if self.index == 0:
             result = self.run_screen(
                 WarningScreen,
+                sensitive_input=True,
                 show_back_button=True,
                 title="",
                 text="Exposing your Seed gives full control of your funds")
@@ -379,6 +381,7 @@ class SeedDiscardView(View):
         text = f"Wipe wallet {self.wallet.fingerprint} from the device?"
         selected_menu_num = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title="Discard Wallet?",
             status_headline=None,
             text=text,

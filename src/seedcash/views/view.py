@@ -348,15 +348,12 @@ class ErrorView(View):
 
 @dataclass
 class UnhandledExceptionView(View):
-    error: list[str]
-
     def run(self):
         self.run_screen(
             ErrorScreen,
             title=_("System Error"),
-            status_headline=self.error[0],
-            text=self.error[1] + "\n" + self.error[2],
-            allow_text_overflow=True,  # Fit what we can, let the rest go off the edges
+            status_headline=_("Unexpected Error"),
+            text=_("An unexpected error occurred. Please try again."),
         )
 
         return Destination(MainMenuView, clear_history=True)

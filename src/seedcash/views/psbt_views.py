@@ -18,7 +18,6 @@ from seedcash.views.view import (
 from seedcash.gui.screens.psbt_screens import PSBTNFTScreen, PSBTOverviewScreen
 from seedcash.views.wallet_views import WalletOptionsView
 
-
 class PSBTTokenView(View):
     """Shared category navigation for the separate token review screens."""
 
@@ -99,6 +98,7 @@ class GenesisWarningView(PSBTTokenView):
 
         result = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("Genesis Transaction"),
             show_back_button=True,
             status_icon_name=SeedCashIconsConstants.WARNING,
@@ -118,6 +118,7 @@ class PSBTFTUnknownWarningView(PSBTTokenView):
     def run(self):
         result = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("Unknown FT token ID"),
             show_back_button=True,
             status_headline=_("Unknown token ID"),
@@ -140,6 +141,7 @@ class PSBTFTHighRawAmountWarningsView(PSBTTokenView):
 
         result = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("High Raw Amount"),
             show_back_button=True,
             status_headline=_(""),
@@ -187,6 +189,7 @@ class PSBTAddressDetailsWarningView(PSBTTokenView):
 
         result = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("High Raw Amount"),
             show_back_button=True,
             status_headline=_(""),
@@ -235,6 +238,7 @@ class PSBTMintingNFTWarningView(PSBTTokenView):
     def run(self):
         result = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("Minting Non-Fungible Token(s)"),
             show_back_button=True,
             status_icon_name=SeedCashIconsConstants.WARNING,
@@ -255,6 +259,7 @@ class PSBTModifiedNFTWarningView(PSBTTokenView):
     def run(self):
         result = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("Modifying NFT(s)"),
             show_back_button=True,
             status_icon_name=SeedCashIconsConstants.WARNING,
@@ -533,6 +538,7 @@ class PSBTSigningErrorView(View):
 
         selected_menu_num = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("PSBT Error"),
             show_back_button=True,
             status_icon_name=SeedCashIconsConstants.WARNING,
@@ -542,7 +548,7 @@ class PSBTSigningErrorView(View):
         )
 
         if selected_menu_num == 0:
-            # clear seed selected for psbt signing since it did not add a valid signature
+            self.controller.discard_psbt()
             self.controller.psbt_seed = None
             return Destination(WalletOptionsView, clear_history=True)
 
@@ -583,6 +589,7 @@ class PSBTDiscardWarningView(View):
     def run(self):
         selected_menu_num = self.run_screen(
             WarningScreen,
+            sensitive_input=True,
             title=_("Discard PSBT"),
             show_back_button=True,
             status_icon_name=SeedCashIconsConstants.WARNING,

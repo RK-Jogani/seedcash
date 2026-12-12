@@ -23,6 +23,7 @@ from seedcash.gui.components import (
 
 @dataclass
 class SeedFinalizeScreen(ButtonListScreen):
+    sensitive_input: bool = True
     fingerprint: str = None
     is_bottom_list: bool = True
     button_data: list = None

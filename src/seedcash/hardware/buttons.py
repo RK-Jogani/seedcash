@@ -2,6 +2,7 @@ import logging
 from typing import List
 import RPi.GPIO as GPIO
 import time
+from time import monotonic
 
 from seedcash.models.singleton import Singleton
 
@@ -60,6 +61,10 @@ class HardwareButtons(Singleton):
             cls._instance.last_input_time = int(time.time() * 1000)  # How long has it been since the last input?
             cls._instance.first_repeat_threshold = 225  # Long-press time required before returning continuous input
             cls._instance.next_repeat_threshold = 250  # Amount of time where we no longer consider input a continuous hold
+            cls._instance._fresh_press_token = None
+            cls._instance._screen_entry_generation = 0
+            cls._instance._ambiguous_input = False
+            cls._instance._gpio_error_logged = False
 
         return cls._instance
 
@@ -69,9 +74,54 @@ class HardwareButtons(Singleton):
         # This is the only way to access the one and only instance
         if cls._instance is None:
             cls._instance = cls.__new__(cls)
+            cls._instance._fresh_press_token = None
+            cls._instance._screen_entry_generation = 0
+            cls._instance._ambiguous_input = False
+            cls._instance._gpio_error_logged = False
+
+    def begin_screen_entry(self) -> int:
+        """Return a unique, non-retained token for one screen display entry."""
+        self._screen_entry_generation += 1
+        return self._screen_entry_generation
+
+    def end_screen_entry(self, token: int) -> None:
+        """Forget the fresh-press gate associated with a finished screen entry."""
+        if self._fresh_press_token == token:
+            self._fresh_press_token = None
+
+    def read_pressed_keys(self):
+        """Return all currently held keys, or None if GPIO could not be read."""
+        try:
+            pressed = {
+                key for key in HardwareButtonsConstants.ALL_KEYS
+                if self.GPIO.input(key) == GPIO.LOW
+            }
+            self._gpio_error_logged = False
+            return pressed
+        except Exception:
+            if not self._gpio_error_logged:
+                logger.warning("Unable to read GPIO button state; keeping input gated", exc_info=True)
+                self._gpio_error_logged = True
+            return None
+
+    def wait_until_all_released(self, timeout_seconds=None) -> bool:
+        """Wait for a clean release state; after timeout, keep waiting safely."""
+        deadline = monotonic() + timeout_seconds if timeout_seconds is not None else None
+        timeout_reported = False
+        while True:
+            pressed = self.read_pressed_keys()
+            if pressed == set():
+                return True
+            if deadline is not None and monotonic() >= deadline:
+                if not timeout_reported:
+                    logger.warning("Buttons remain held after release timeout; continuing safe wait")
+                    timeout_reported = True
+                deadline = None
+            # GPIO failures and held buttons both use a sleep, so this cannot busy-loop.
+            time.sleep(0.05)
 
 
-    def wait_for(self, keys=[]) -> int:
+    def wait_for(self, keys=None, repeat=True, fresh_press=False, fresh_press_token=None) -> int:
         """
         Block execution until one of the target keys is pressed.
 
@@ -79,8 +129,19 @@ class HardwareButtons(Singleton):
         """
         # TODO: Refactor to keep control in the Controller and not here
         from seedcash.controller import Controller
+        if keys is None:
+            keys = []
         controller = Controller.get_instance()
         self.override_ind = False
+        should_gate_fresh_press = fresh_press and (
+            fresh_press_token is None or fresh_press_token != self._fresh_press_token
+        )
+        if should_gate_fresh_press:
+            # A screen entered while a button is down must not consume that hold.
+            # Wait for a clean release state before accepting any button.
+            self.wait_until_all_released()
+            if fresh_press_token is not None:
+                self._fresh_press_token = fresh_press_token
 
         while True:
             if self.override_ind:
@@ -88,7 +149,33 @@ class HardwareButtons(Singleton):
                 self.override_ind = False
                 return HardwareButtonsConstants.OVERRIDE
 
+            pressed_keys = self.read_pressed_keys()
+            if pressed_keys is None:
+                self._ambiguous_input = True
+                time.sleep(0.05)
+                continue
+
+            if self._ambiguous_input:
+                if not pressed_keys:
+                    self._ambiguous_input = False
+                    self.cur_input = None
+                    self.cur_input_started = None
+                    self.update_last_input_time()
+                time.sleep(0.01)
+                continue
+            if len(pressed_keys) > 1:
+                # Never turn a chord into a sequence of separate button actions.
+                self._ambiguous_input = True
+                self.cur_input = None
+                self.cur_input_started = None
+                time.sleep(0.01)
+                continue
+
             cur_time = int(time.time() * 1000)
+            if self.cur_input is not None and self.cur_input not in pressed_keys:
+                self.cur_input = None
+                self.cur_input_started = None
+
             if cur_time - self.last_input_time > controller.screensaver_activation_ms and not controller.is_screensaver_running:
 
                 # start the start_screensaver
@@ -106,7 +193,7 @@ class HardwareButtons(Singleton):
 
             # Check each candidate key to see if it was pressed
             for key in keys:
-                if self.GPIO.input(key) == GPIO.LOW:
+                if key in pressed_keys:
                     if self.cur_input != key:
                         self.cur_input = key
                         self.cur_input_started = int(time.time() * 1000)  # in milliseconds
@@ -115,14 +202,14 @@ class HardwareButtons(Singleton):
 
                     else:
                         # Still pressing the same input
-                        if cur_time - self.last_input_time > self.next_repeat_threshold:
+                        if repeat and cur_time - self.last_input_time > self.next_repeat_threshold:
                             # Too much time has elapsed to consider this the same
                             #   continuous input. Treat as a new separate press.
                             self.cur_input_started = cur_time
                             self.last_input_time = cur_time
                             return key
 
-                        elif cur_time - self.cur_input_started > self.first_repeat_threshold:
+                        elif repeat and cur_time - self.cur_input_started > self.first_repeat_threshold:
                             # We're good to relay this immediately as continuous
                             #   input.
                             self.last_input_time = cur_time
@@ -167,10 +254,9 @@ class HardwareButtons(Singleton):
 
     def has_any_input(self) -> bool:
         """ Returns True if any of the keys are pressed """
-        for key in HardwareButtonsConstants.ALL_KEYS:
-            if self.GPIO.input(key) == GPIO.LOW:
-                return True
-        return False
+        pressed = self.read_pressed_keys()
+        # Treat read failures as held input so callers cannot resume unsafely.
+        return pressed is None or bool(pressed)
 
 
 # class used as short hand for static button/channel lookup values

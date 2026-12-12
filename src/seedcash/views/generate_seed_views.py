@@ -64,16 +64,18 @@ class ToolsImageEntropyLivePreviewView(View):
 
     def run(self):
         from seedcash.gui.screens.generate_seed_screens import ToolsImageEntropyLivePreviewScreen
-        self.controller.image_entropy_preview_frames = None
+        self.controller.clear_image_entropy_state()
         ret = self.run_screen(ToolsImageEntropyLivePreviewScreen)
 
         if ret == RET_CODE__BACK_BUTTON:
+            self.controller.clear_image_entropy_state()
             return Destination(BackStackView)
 
         # The live preview screen must return the required number of preview pool frames.
         # Do not proceed if there is any mismatch.
         if ret is None or len(ret) != ToolsImageEntropyLivePreviewScreen.PREVIEW_POOL_SIZE:
             num_frames = 0 if ret is None else len(ret)
+            self.controller.clear_image_entropy_state()
             # TRANSLATOR_NOTE: Shown when the camera fails to collect enough frames for a new seed. "expected" and "actual" are the number of frames.
             raise Exception(_("Entropy collection failed. Expected {expected} preview frames, got {actual}").format(expected=ToolsImageEntropyLivePreviewScreen.PREVIEW_POOL_SIZE, actual=num_frames))
 
@@ -84,7 +86,10 @@ class ToolsImageEntropyFinalImageView(View):
     def run(self):
         from PIL import Image
         from PIL.ImageOps import autocontrast
-        from seedcash.gui.screens.generate_seed_screens import ToolsImageEntropyFinalImageScreen
+        from seedcash.gui.screens.generate_seed_screens import (
+            ToolsImageEntropyFinalImageScreen,
+            ToolsImageEntropyLivePreviewScreen,
+        )
         if not self.controller.image_entropy_final_image:
             from seedcash.hardware.camera import Camera
             # Take the final full-res image
@@ -95,9 +100,14 @@ class ToolsImageEntropyFinalImageView(View):
             # actually display.
             camera.start_single_frame_mode(resolution=(2*max_dim, 2*max_dim))
 
-            time.sleep(0.25)
-            self.controller.image_entropy_final_image = camera.capture_frame()
-            camera.stop_single_frame_mode()
+            try:
+                time.sleep(0.25)
+                captured_image = camera.capture_frame()
+                if not ToolsImageEntropyLivePreviewScreen.is_healthy_entropy_frame(captured_image):
+                    raise ValueError("Entropy camera image failed health checks")
+                self.controller.image_entropy_final_image = captured_image
+            finally:
+                camera.stop_single_frame_mode()
 
         # Prep a copy of the image for display:
         #   * Boost the contrast for better presentation (but preserve the original pixels)
@@ -117,6 +127,9 @@ class ToolsImageEntropyFinalImageView(View):
 
         if ret == RET_CODE__BACK_BUTTON:
             # Go back to live preview and reshoot
+            if self.controller.image_entropy_final_image is not None:
+                image = self.controller.image_entropy_final_image
+                image.paste(0, (0, 0, image.width, image.height))
             self.controller.image_entropy_final_image = None
             return Destination(BackStackView)
 
@@ -176,6 +189,7 @@ class SeedWordsBackupTestPromptView(View):
         from seedcash.gui.screens.generate_seed_screens import SeedWordsBackupTestPromptScreen
         selected_menu_num = self.run_screen(
             SeedWordsBackupTestPromptScreen,
+            sensitive_input=True,
             button_data=button_data,
         )
 
@@ -221,6 +235,7 @@ class SeedWordsBackupTestView(View):
         title = _("Verify Word #{}").format(self.cur_index + 1)
         selected_menu_num = self.run_screen(
             SeedCashButtonListWithNav,
+            sensitive_input=True,
             title=title,
             show_back_button=False,
             button_data=button_data,
@@ -303,6 +318,7 @@ class SeedWordsBackupTestSuccessView(View):
         from seedcash.gui.screens.screen import LargeIconStatusScreen
         self.run_screen(
             LargeIconStatusScreen,
+            sensitive_input=True,
             title=_("Backup Verified"),
             show_back_button=False,
             status_headline=_("Success!"),
