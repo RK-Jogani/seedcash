@@ -761,10 +761,7 @@ class VisualGroupShareScreen(BaseTopNavScreen):
         is_groups = True
         while True:
             input = self.hw_inputs.wait_for(
-                HardwareButtonsConstants.ALL_KEYS,
-                repeat=False,
-                fresh_press=True,
-                fresh_press_token=self._screen_entry_token,
+                HardwareButtonsConstants.ALL_KEYS
             )
 
             with self.renderer.lock:

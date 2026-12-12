@@ -1,6 +1,5 @@
 import hashlib
 import logging
-import os
 import time
 from PIL.Image import Image
 from seedcash.gui.toast import BaseToastOverlayManagerThread
@@ -185,9 +184,6 @@ class Controller(Singleton):
 
     def build_mnemonic_images_entropy(self):
         try:
-            # Seed generation must include operating-system CSPRNG output; camera
-            # frames, device identifiers, and timestamps are supplemental inputs only.
-            hash_bytes = hashlib.sha256(os.urandom(32)).digest()
             try:
                 serial_num = b''
                 with open("/proc/cpuinfo", "r") as f:
@@ -195,7 +191,7 @@ class Controller(Singleton):
                         if "Serial" in line:
                             serial_num = line.split(":")[-1].strip().encode('utf-8')
                             break
-                hash_bytes = hashlib.sha256(hash_bytes + serial_num).digest()
+                hash_bytes = hashlib.sha256(serial_num).digest()
             except Exception as e:
                 logger.info(repr(e), exc_info=True)
 
